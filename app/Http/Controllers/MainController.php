@@ -130,6 +130,132 @@ class MainController extends Controller
 
         return response()->json($finalResults, 200);
     }
+
+    public function getTrendingBooks()
+    {
+        $periodEnd = Carbon::now('Asia/Jakarta');
+        $periodStart = $periodEnd->copy()->subDays(7);
+
+        $results = DB::table('trent_book as r')
+            ->join('tmapping_book as m', function ($join) {
+                $join->on('r.book_id', '=', 'm.book_id')
+                    ->on('r.client_id', '=', 'm.client_id');
+            })
+            ->join('tbook as b', 'r.book_id', '=', 'b.book_id')
+            ->select([
+                'b.book_id',
+                'b.isbn',
+                'b.title',
+                'b.cover as image',
+                'b.writer',
+                DB::raw('COUNT(DISTINCT r.user_id) as loan_count'),
+            ])
+            ->where('r.client_id', $this->client_id)
+            ->whereBetween('r.start_date', [$periodStart, $periodEnd])
+            ->groupBy([
+                'b.book_id',
+                'b.isbn',
+                'b.title',
+                'b.cover',
+                'b.writer',
+            ])
+            ->orderByDesc('loan_count')
+            ->limit(12)
+            ->get()
+            ->map(function ($book) {
+                return $this->formatHomeBook($book);
+            });
+
+        return response()->json($results, 200);
+    }
+
+    public function getRandomBooks()
+    {
+        $results = DB::table('tmapping_book as m')
+            ->join('tbook as b', 'm.book_id', '=', 'b.book_id')
+            ->select([
+                'b.book_id',
+                'b.isbn',
+                'b.title',
+                'b.cover as image',
+                'b.writer',
+            ])
+            ->where('m.client_id', $this->client_id)
+            ->inRandomOrder()
+            ->limit(12)
+            ->get()
+            ->map(function ($book) {
+                return $this->formatHomeBook($book);
+            });
+
+        return response()->json($results, 200);
+    }
+
+    public function getAuthorSpotlight()
+    {
+        $authors = DB::table('tmapping_book as m')
+            ->join('tbook as b', 'm.book_id', '=', 'b.book_id')
+            ->select([
+                'b.writer',
+                DB::raw('COUNT(DISTINCT b.book_id) as book_count'),
+            ])
+            ->where('m.client_id', $this->client_id)
+            ->whereNotNull('b.writer')
+            ->where('b.writer', '<>', '')
+            ->groupBy('b.writer')
+            ->orderByDesc('book_count')
+            ->orderBy('b.writer')
+            ->limit(8)
+            ->get();
+
+        if ($authors->isEmpty()) {
+            return response()->json([], 200);
+        }
+
+        $booksByAuthor = DB::table('tmapping_book as m')
+            ->join('tbook as b', 'm.book_id', '=', 'b.book_id')
+            ->select([
+                'b.book_id',
+                'b.isbn',
+                'b.title',
+                'b.cover as image',
+                'b.writer',
+            ])
+            ->where('m.client_id', $this->client_id)
+            ->whereIn('b.writer', $authors->pluck('writer'))
+            ->orderBy('b.createdate', 'desc')
+            ->distinct()
+            ->get()
+            ->groupBy('writer');
+
+        $results = $authors->map(function ($author) use ($booksByAuthor) {
+            return [
+                'writer' => $author->writer,
+                'book_count' => (int) $author->book_count,
+                'books' => $booksByAuthor
+                    ->get($author->writer, collect())
+                    ->take(3)
+                    ->map(function ($book) {
+                        return $this->formatHomeBook($book);
+                    })
+                    ->values(),
+            ];
+        });
+
+        return response()->json($results, 200);
+    }
+
+    private function formatHomeBook($book)
+    {
+        return [
+            'isbn' => $book->isbn,
+            'title' => $book->title,
+            'image' => !empty($book->image) && is_file(public_path('/storage/covers/' . $book->image))
+                ? '/storage/covers/' . $book->image
+                : '/storage/covers/default-cover.jpg',
+            'writer' => $book->writer,
+        ];
+    }
     
     public function getBook(Request $request)
     {

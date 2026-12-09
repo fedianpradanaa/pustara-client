@@ -45,6 +45,9 @@ Route::middleware('destroy.session')->group(function() {
     Route::get('/getAppInfo', [App\Http\Controllers\MainController::class, 'getAppInfo'])->name('getAppInfo');
     Route::get('/getParam', [App\Http\Controllers\MainController::class, 'getParam'])->name('getParam');
     Route::get('/getBukuPopuler', [App\Http\Controllers\MainController::class, 'getBukuPopuler'])->name('getBukuPopuler');
+    Route::get('/getTrendingBooks', [App\Http\Controllers\MainController::class, 'getTrendingBooks'])->name('getTrendingBooks');
+    Route::get('/getRandomBooks', [App\Http\Controllers\MainController::class, 'getRandomBooks'])->name('getRandomBooks');
+    Route::get('/getAuthorSpotlight', [App\Http\Controllers\MainController::class, 'getAuthorSpotlight'])->name('getAuthorSpotlight');
     Route::get('/getBook', [App\Http\Controllers\MainController::class, 'getBook'])->name('getBook');
     Route::get('/getBanner', [App\Http\Controllers\MainController::class, 'getBanner'])->name('getBanner');
     Route::get('/getDetail', [App\Http\Controllers\MainController::class, 'getDetail'])->name('getDetail');
