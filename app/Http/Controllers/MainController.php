@@ -220,6 +220,7 @@ class MainController extends Controller
                 'b.title',
                 'b.cover as image',
                 'b.writer',
+                'b.createdate',
             ])
             ->where('m.client_id', $this->client_id)
             ->whereIn('b.writer', $authors->pluck('writer'))
