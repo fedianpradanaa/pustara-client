@@ -65,6 +65,32 @@ class BookController extends Controller
         ]);
     }
 
+    public function readerInfo(Request $request)
+    {
+        $request->validate([
+            'token' => ['required', 'string'],
+        ]);
+
+        $book = DB::table('tmapping_book as a')
+            ->join('tbook as b', 'a.book_id', '=', 'b.book_id')
+            ->where('a.client_id', $this->client_id)
+            ->where('a.book_id', $request->token)
+            ->select([
+                'b.isbn',
+                'b.title',
+                'b.writer',
+                'b.year',
+            ])
+            ->orderBy('b.isbn')
+            ->first();
+
+        if (!$book) {
+            return response()->json(['message' => 'Buku tidak ditemukan.'], 404);
+        }
+
+        return response()->json($book);
+    }
+
     public function ReadCheck(Request $request)
     {
         Carbon::setLocale('id');

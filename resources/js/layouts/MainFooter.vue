@@ -27,7 +27,7 @@
             </section>
 
             <section v-if="siteInfo.social_links && siteInfo.social_links.length" class="site-footer__social" aria-labelledby="footer-social-title">
-                <h2 id="footer-social-title">Terhubung dengan Kami</h2>
+                <h2 id="footer-social-title">Sapa Kami</h2>
                 <div class="site-footer__social-links">
                     <a
                         v-for="social in siteInfo.social_links"

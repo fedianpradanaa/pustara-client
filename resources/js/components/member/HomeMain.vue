@@ -475,13 +475,15 @@
 							<div class="video-feature-player">
 								<div class="video-player-frame">
 									<iframe
+										:id="`youtube-player-${item.id}`"
 										class="d-block w-100"
 										:src="item.file"
+										:data-video-id="item.id"
 										frameborder="0"
 										allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
 										allowfullscreen
 									></iframe>
-									<span class="video-play-indicator" aria-hidden="true"><i class="bi bi-play-fill"></i></span>
+									<span v-if="!playingVideoIds.includes(String(item.id))" class="video-play-indicator" aria-hidden="true"><i class="bi bi-play-fill"></i></span>
 								</div>
 							</div>
 							<div class="video-feature-copy">
@@ -936,7 +938,8 @@ export default {
                 }
             },
 			fullDescriptionIndexes: [],
-			show_game: false
+			show_game: false,
+			playingVideoIds: []
         };
     },
 
@@ -970,39 +973,66 @@ export default {
 		},
 
 		loadYouTubeAPI() {
-			// Create script element for YouTube IFrame API
+			if (!this.video.length) {
+				return;
+			}
+
+			const initializePlayers = () => {
+				this.$nextTick(() => this.initYouTubePlayers());
+			};
+
+			window.onYouTubeIframeAPIReady = initializePlayers;
+
+			if (window.YT && window.YT.Player) {
+				initializePlayers();
+				return;
+			}
+
+			if (document.querySelector('script[src="https://www.youtube.com/iframe_api"]')) {
+				return;
+			}
+
 			const tag = document.createElement('script');
 			tag.src = "https://www.youtube.com/iframe_api";
 			const firstScriptTag = document.getElementsByTagName('script')[0];
 			firstScriptTag.parentNode.insertBefore(tag, firstScriptTag);
-
-			// Define global function for when the API is ready
-			window.onYouTubeIframeAPIReady = this.initYouTubePlayers;
 		},
 
 		initYouTubePlayers() {
 			const carouselElement = document.querySelector('#videoCarousel');
-			const carousel = new bootstrap.Carousel(carouselElement, {
+			if (!carouselElement || !window.YT || !window.YT.Player) {
+				return;
+			}
+
+			const carousel = bootstrap.Carousel.getOrCreateInstance(carouselElement, {
 				ride: 'carousel',
 				interval: 5000,
 			});
 
-			const iframes = document.querySelectorAll('.carousel-item iframe');
-			const players = [];
+			const iframes = carouselElement.querySelectorAll('iframe[data-video-id]');
 
-			iframes.forEach((iframe, index) => {
-				const player = new YT.Player(iframe, {
+			iframes.forEach((iframe) => {
+				if (iframe.dataset.playerInitialized === 'true') {
+					return;
+				}
+
+				iframe.dataset.playerInitialized = 'true';
+				new window.YT.Player(iframe, {
 					events: {
 						'onStateChange': (event) => {
-							if (event.data === YT.PlayerState.PLAYING) {
+							const videoId = String(iframe.dataset.videoId);
+							if (event.data === window.YT.PlayerState.PLAYING) {
+								if (!this.playingVideoIds.includes(videoId)) {
+									this.playingVideoIds.push(videoId);
+								}
 								carousel.pause();
-							} else if (event.data === YT.PlayerState.PAUSED || event.data === YT.PlayerState.ENDED) {
+							} else if (event.data === window.YT.PlayerState.PAUSED || event.data === window.YT.PlayerState.ENDED) {
+								this.playingVideoIds = this.playingVideoIds.filter((id) => id !== videoId);
 								carousel.cycle();
 							}
 						}
 					}
 				});
-				players.push(player);
 			});
 		},
 
@@ -1995,7 +2025,8 @@ export default {
     .headline-section-heading .btn,
     .editorial-section-heading .btn,
     .review-section-heading .btn,
-    .author-section-heading .btn {
+    .author-section-heading .btn,
+    .discovery-heading .btn {
         flex: 0 0 auto;
         border-radius: 999px;
         padding-inline: 1rem;
@@ -4232,7 +4263,7 @@ export default {
 
     .discovery-heading {
         display: flex;
-        align-items: flex-end;
+        align-items: center;
         justify-content: space-between;
         gap: 1rem;
         margin-bottom: 1.1rem;

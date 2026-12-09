@@ -1,37 +1,77 @@
 <template>
-	<div class="reader-experience">
+	<div
+		class="reader-experience"
+		@pointermove="handleReaderActivity"
+		@pointerdown="handleReaderActivity"
+		@touchstart.passive="handleReaderActivity"
+	>
 		<header class="reader-header">
 			<div class="reader-heading">
 				<span class="reader-eyebrow">RUANG BACA</span>
-				<h1>Pembaca Buku</h1>
+				<h1>{{ bookMetadata?.title || 'Pembaca Buku' }}</h1>
+				<p v-if="bookMetadata?.writer" class="reader-author">{{ bookMetadata.writer }}</p>
 			</div>
-			<button class="btn btn-primary reader-finish" @click="SelesaiBaca">Selesai Baca</button>
+			<button class="btn btn-primary reader-finish" type="button" @click="SelesaiBaca">
+				Selesai Baca
+			</button>
 		</header>
-		<section class="section reader-document" id="pdf-container">
-			<div class="reader-stage">
-				<canvas ref="pdfCanvas"></canvas>
-				<div v-if="showTooltip" class="tooltip" :style="{ top: tooltipY + 'px', left: tooltipX + 'px' }">
-					<p>Click to copy</p>
+
+		<section id="pdf-container" class="reader-document" aria-label="Halaman buku">
+			<div
+				ref="readerStage"
+				class="reader-stage"
+				@scroll.passive="handleReaderActivity"
+				@touchstart.passive="handleTouchStart"
+				@touchmove.passive="handleTouchMove"
+				@touchend="handleTouchEnd"
+			>
+				<p v-if="pdfError" class="reader-error" role="alert">{{ pdfError }}</p>
+				<div v-else ref="readerPage" class="reader-page">
+					<canvas ref="pdfCanvas" aria-label="Halaman PDF"></canvas>
+					<div ref="textLayerHost" class="reader-text-layer"></div>
 				</div>
 			</div>
-			<nav aria-label="Kontrol halaman dokumen" class="pagination-float reader-controls">
-                <ul class="pagination pagination-primary justify-content-center">
-                    <li class="page-item"><a class="page-link" href="javascript:void(0);" @click="prevPage">Prev</a></li>
-                    <li class="page-item"><a class="page-link disabled" href="javascript:void(0);">{{ currentPage }}</a></li>
-                    <li class="page-item"><a class="page-link disabled" href="javascript:void(0);">/</a></li>
-                    <li class="page-item"><a class="page-link disabled" href="javascript:void(0);">{{ totalPages }}</a></li>
-                    <li class="page-item"><a class="page-link" href="javascript:void(0);" @click="nextPage">Next</a></li>
-                    <li class="page-item">
-                        <select id="zoom" v-model="zoom" @change="renderPage" class="page-link h-100">
-                            <option value="0.25">25%</option>
-                            <option value="0.5">50%</option>
-                            <option value="0.75">75%</option>
-                            <option value="1">100%</option>
-                            <option value="1.5">150%</option>
-                            <option value="2">200%</option>
-                        </select></li>
-                </ul>
-            </nav>
+
+			<p v-if="copyFeedback" class="reader-copy-feedback" role="status" aria-live="polite">
+				{{ copyFeedback }}
+			</p>
+
+			<nav
+				aria-label="Kontrol halaman dokumen"
+				:class="['reader-controls', { 'is-visible': controlsVisible }]"
+				@pointerenter="handleReaderActivity"
+				@focusin="showReaderControls"
+			>
+				<button
+					class="reader-control-button"
+					type="button"
+					aria-label="Halaman sebelumnya"
+					:disabled="currentPage <= 1"
+					@click="prevPage"
+				>
+					<i class="bi bi-chevron-left" aria-hidden="true"></i>
+				</button>
+				<span class="reader-page-count" aria-live="polite">{{ currentPage }} / {{ totalPages }}</span>
+				<button
+					class="reader-control-button"
+					type="button"
+					aria-label="Halaman berikutnya"
+					:disabled="currentPage >= totalPages"
+					@click="nextPage"
+				>
+					<i class="bi bi-chevron-right" aria-hidden="true"></i>
+				</button>
+				<label class="reader-zoom-label" for="reader-zoom">Ukuran</label>
+				<select id="reader-zoom" v-model.number="zoom" aria-label="Perbesaran halaman" @change="renderPage">
+					<option value="0.5">50%</option>
+					<option value="0.75">75%</option>
+					<option value="1">Pas</option>
+					<option value="1.25">125%</option>
+					<option value="1.5">150%</option>
+					<option value="2">200%</option>
+				</select>
+			</nav>
+
 			<loading
 				:active="isLoading"
 				:can-cancel="false"
@@ -39,572 +79,751 @@
 				:duration="0"
 				:overlay="true"
 				:spinner="true"
-				:color="'#8080ff'"
-				:background-color="'#111111'"
+				color="#8080ff"
+				background-color="#111111"
 				:width="110"
 				:height="110"
 				:opacity="0.4"
 				:z-index="1999"
-				text="'Mohon Tunggu'"
+				text="Memuat buku..."
 			/>
 		</section>
-		<footer class="no-print reader-note">
-			<p>This content Cannot printing.</p>
+
+		<footer class="reader-note">
+			<p>Konten ini tidak untuk dicetak.</p>
 		</footer>
-    </div>
+	</div>
 </template>
 
 <script setup>
 import { ref, watch, onMounted, onUnmounted } from 'vue'
 import { useRoute } from 'vue-router'
 import * as pdfjsLib from 'pdfjs-dist'
+import { TextLayerBuilder } from 'pdfjs-dist/web/pdf_viewer.mjs'
 import Loading from 'vue-loading-overlay'
 import 'vue-loading-overlay/dist/css/index.css'
 import Swal from 'sweetalert2'
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = new URL('pdfjs-dist/build/pdf.worker.mjs', import.meta.url).toString()
 
+const route = useRoute()
 const pdfUrl = ref(null)
 const pdfCanvas = ref(null)
+const readerStage = ref(null)
+const readerPage = ref(null)
+const textLayerHost = ref(null)
 const currentPage = ref(1)
 const totalPages = ref(1)
 const zoom = ref(1)
 const isLoading = ref(false)
+const pdfError = ref('')
+const bookMetadata = ref(null)
+const metadataLoading = ref(false)
+const copyFeedback = ref('')
+const controlsVisible = ref(true)
+const book_id = ref(route.query.pdfToken || null)
+const datenow = ref('')
 
-const showTooltip = ref(false)
-const tooltipX = ref(0)
-const tooltipY = ref(0)
 let pdfDocument = null
-
-// State untuk swipe gesture
+let textLayerBuilder = null
+let canvasRenderTask = null
+let renderSequence = 0
+let inactivityTimeout = null
+let controlsTimeout = null
+let copyFeedbackTimeout = null
+let readInterval = null
+let resizeTimeout = null
 let touchStartX = 0
 let touchEndX = 0
 
-const route = useRoute()
-let datenow = ref('')
-let book_id = ref(route.query.pdfToken)
-
-let timeout;
-
-watch(() => route.query.pdfToken, (newId, oldId) => {
-        book_id.value = newId
-        loadDecryptedPdf(newId)
-    }
-)
- 
-// Fetch and render the PDF
-const loadDecryptedPdf = async (id) => {
-    isLoading.value = true
-    try {
-        const response = await window.axios.get('/book-pdf', {
-            responseType: 'blob',
-            params: {
-                token: id,
-            },
-        })
-        if (book_id.value) SendLastRead('N')
-
-        const fileURL = URL.createObjectURL(new Blob([response.data], { type: 'application/pdf' }))
-        pdfUrl.value = fileURL
-        pdfDocument = await pdfjsLib.getDocument(fileURL).promise
-        totalPages.value = pdfDocument.numPages
-        renderPage()
-    } catch (error) {
-        console.error('Error fetching PDF:', error)
-    } finally {
-        isLoading.value = false
-    }
-}
-
-// Render the current page
-const renderPage = async () => {
-    try{
-        // Assume zoom.value is the zoom factor that users can adjust, e.g., 1 for 100%, 1.5 for 150%, etc.
-		const page = await pdfDocument.getPage(currentPage.value);
-
-		// Get the container dimensions
-		const container = document.getElementById('pdf-container'); // Adjust this to your container element
-		const containerWidth = container.clientWidth;
-		const containerHeight = container.clientHeight;
-
-		// Calculate the initial scale to fit the container
-		const initialViewport = page.getViewport({ scale: 1 });
-		const scaleX = window.innerWidth / initialViewport.width;
-		const scaleY = window.innerHeight / initialViewport.height;
-		const baseScale = Math.min(scaleX, scaleY); // Choose the smaller scale to fit the container
-
-		// Apply the zoom factor
-		const scale = baseScale * zoom.value;
-
-		// Update the viewport with the new scale
-		const viewport = page.getViewport({ scale });
-
-		const canvas = pdfCanvas.value;
-		const context = canvas.getContext('2d');
-
-		const outputScale = window.devicePixelRatio || 1;
-
-		canvas.width = Math.floor(viewport.width * outputScale);
-		canvas.height = Math.floor(viewport.height * outputScale);
-		canvas.style.width = Math.floor(viewport.width) + 'px';
-		canvas.style.height = Math.floor(viewport.height) + 'px';
-
-		context.scale(outputScale, outputScale);
-
-		const renderContext = {
-			canvasContext: context,
-			viewport: viewport
-		};
-		await page.render(renderContext).promise;
-    } finally {
-
-    }
-}
-
-const prevPage = () => {
-    if (currentPage.value > 1) {
-        currentPage.value -= 1
-        renderPage()
-    }
-}
-
-const nextPage = () => {
-    if (currentPage.value < totalPages.value) {
-        currentPage.value += 1
-        renderPage()
-    }
-}
-
-// Swipe detection
-const handleTouchStart = (event) => {
-    touchStartX = event.changedTouches[0].screenX
-}
-
-const handleTouchMove = (event) => {
-    touchEndX = event.changedTouches[0].screenX
-}
-
-const handleTouchEnd = () => {
-    if (touchEndX < touchStartX - 50) {
-        // Swipe left, next page
-        nextPage()
-    }
-    if (touchEndX > touchStartX + 50) {
-        // Swipe right, previous page
-        prevPage()
-    }
-}
-
-const handleTextSelection = (event) => {
-    const selection = window.getSelection()
-    if (selection.toString()) {
-        const range = selection.getRangeAt(0)
-        const rect = range.getBoundingClientRect()
-        tooltipX.value = rect.left + window.scrollX
-        tooltipY.value = rect.top + window.scrollY - 30
-        showTooltip.value = true
-    }
-}
-
-const hideTooltip = () => {
-    showTooltip.value = false
-}
-
-const disableRightClick = (event) => {
-    event.preventDefault();
-}
-
-const preventCopy = (event) => {
-    if (event.ctrlKey && event.key === 'c') {
-        event.preventDefault();
-        event.stopImmediatePropagation();
-    }
-}
-
-const preventSave = (event) => {
-    if (event.ctrlKey && event.key === 's') {
-        event.preventDefault();
-        event.stopImmediatePropagation();
-    }
-}
-
-const preventPrint = (event) => {
-    if (event.ctrlKey && event.key === 'p') {
-        event.preventDefault();
-        event.stopImmediatePropagation();
-    }
-}
-
-const handleArrowKey = (event) => {
-    if (event.key === 'ArrowRight') {
-        nextPage()
-    }
-    if (event.key === 'ArrowLeft') {
-        prevPage()
-    }
+const getCsrfToken = () => {
+	const token = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content')
+	if (!token) {
+		throw new Error('Token CSRF tidak ditemukan.')
+	}
+	return token
 }
 
 const getCurrentDateTime = () => {
-    const currentDateTime = new Date()
-    const year = currentDateTime.getFullYear()
-    const month = String(currentDateTime.getMonth() + 1).padStart(2, '0')
-    const day = String(currentDateTime.getDate()).padStart(2, '0')
-    const hours = String(currentDateTime.getHours()).padStart(2, '0')
-    const minutes = String(currentDateTime.getMinutes()).padStart(2, '0')
-    const seconds = String(currentDateTime.getSeconds()).padStart(2, '0')
+	const currentDateTime = new Date()
+	const year = currentDateTime.getFullYear()
+	const month = String(currentDateTime.getMonth() + 1).padStart(2, '0')
+	const day = String(currentDateTime.getDate()).padStart(2, '0')
+	const hours = String(currentDateTime.getHours()).padStart(2, '0')
+	const minutes = String(currentDateTime.getMinutes()).padStart(2, '0')
+	const seconds = String(currentDateTime.getSeconds()).padStart(2, '0')
 
-    datenow = `${year}-${month}-${day} ${hours}:${minutes}:${seconds}`
+	datenow.value = `${year}-${month}-${day} ${hours}:${minutes}:${seconds}`
 }
 
-const SendLastRead = async (param) => {
-    try {
-        await window.axios.post('/LastRead', {
-            start: datenow,
-            token: book_id.value,
-            active: param
-        });
-    } catch (error) {
-        console.error('Error sending request:', error);
-    }
+const SendLastRead = async (active) => {
+	try {
+		await window.axios.post('/LastRead', {
+			start: datenow.value,
+			token: book_id.value,
+			active,
+		})
+	} catch (error) {
+		console.error('Gagal memperbarui riwayat baca:', error)
+	}
 }
 
-const getCsrfToken = () => {
-    return document.querySelector('meta[name="csrf-token"]').getAttribute('content');
+const SendLastReadSync = (active) => {
+	try {
+		const csrfToken = getCsrfToken()
+		const data = JSON.stringify({
+			start: datenow.value,
+			token: book_id.value,
+			active,
+			_token: csrfToken,
+		})
+
+		if (navigator.sendBeacon) {
+			navigator.sendBeacon('/LastRead', new Blob([data], { type: 'application/json' }))
+			return
+		}
+
+		const xhr = new XMLHttpRequest()
+		xhr.open('POST', '/LastRead', false)
+		xhr.setRequestHeader('Content-Type', 'application/json;charset=UTF-8')
+		xhr.setRequestHeader('X-CSRF-TOKEN', csrfToken)
+		xhr.send(data)
+	} catch (error) {
+		console.error('Gagal menyimpan riwayat baca:', error)
+	}
 }
 
-const SendLastReadSync = (param) => {
-    const csrfToken = getCsrfToken();
-    const data = JSON.stringify({
-        start: datenow,
-        token: book_id.value,
-        active: param,
-        _token: csrfToken
-    });
+const loadBookMetadata = async (id) => {
+	metadataLoading.value = true
+	bookMetadata.value = null
+	try {
+		const response = await window.axios.get('/reader-book-info', { params: { token: id } })
+		if (book_id.value === id) bookMetadata.value = response.data
+	} catch (error) {
+		console.error('Gagal memuat informasi buku:', error)
+	} finally {
+		if (book_id.value === id) metadataLoading.value = false
+	}
+}
 
-    if (navigator.sendBeacon) {
-        const blob = new Blob([data], { type: 'application/json' });
-        navigator.sendBeacon("/LastRead", blob);
-    } else {
-        const xhr = new XMLHttpRequest();
-        xhr.open("POST", "/LastRead", false);
-        xhr.setRequestHeader("Content-Type", "application/json;charset=UTF-8");
-        xhr.setRequestHeader("X-CSRF-TOKEN", csrfToken);
-        xhr.send(data);
-    }
+const loadDecryptedPdf = async (id) => {
+	if (!id) {
+		pdfError.value = 'Buku tidak ditemukan. Silakan kembali ke koleksi dan buka buku lagi.'
+		return
+	}
+
+	isLoading.value = true
+	pdfError.value = ''
+	try {
+		const response = await window.axios.get('/book-pdf', {
+			responseType: 'blob',
+			params: { token: id },
+		})
+		if (book_id.value !== id) return
+
+		const fileURL = URL.createObjectURL(new Blob([response.data], { type: 'application/pdf' }))
+		const loadedDocument = await pdfjsLib.getDocument(fileURL).promise
+		if (book_id.value !== id) {
+			URL.revokeObjectURL(fileURL)
+			await loadedDocument.destroy()
+			return
+		}
+
+		if (canvasRenderTask) {
+			canvasRenderTask.cancel()
+			canvasRenderTask = null
+		}
+		renderSequence += 1
+		if (textLayerBuilder) {
+			textLayerBuilder.cancel()
+			textLayerBuilder = null
+		}
+		if (pdfDocument) await pdfDocument.destroy()
+		if (pdfUrl.value) URL.revokeObjectURL(pdfUrl.value)
+		pdfUrl.value = fileURL
+		pdfDocument = loadedDocument
+		totalPages.value = pdfDocument.numPages
+		currentPage.value = 1
+		await renderPage()
+		SendLastRead('N')
+	} catch (error) {
+		console.error('Gagal memuat PDF:', error)
+		if (book_id.value === id) pdfError.value = 'Buku tidak dapat dimuat. Silakan coba kembali.'
+	} finally {
+		if (book_id.value === id) isLoading.value = false
+	}
+}
+
+const renderPage = async () => {
+	if (!pdfDocument || !readerStage.value || !pdfCanvas.value || !readerPage.value || !textLayerHost.value) return
+
+	const sequence = ++renderSequence
+	if (canvasRenderTask) {
+		canvasRenderTask.cancel()
+		canvasRenderTask = null
+	}
+
+	try {
+		const page = await pdfDocument.getPage(currentPage.value)
+		if (sequence !== renderSequence) return
+
+		const baseViewport = page.getViewport({ scale: 1 })
+		const stageStyles = window.getComputedStyle(readerStage.value)
+		const horizontalPadding = parseFloat(stageStyles.paddingLeft) + parseFloat(stageStyles.paddingRight)
+		const verticalPadding = parseFloat(stageStyles.paddingTop) + parseFloat(stageStyles.paddingBottom)
+		const availableWidth = Math.max(100, readerStage.value.clientWidth - horizontalPadding - 16)
+		const availableHeight = Math.max(100, readerStage.value.clientHeight - verticalPadding - 16)
+		const fitScale = Math.min(availableWidth / baseViewport.width, availableHeight / baseViewport.height)
+		const viewport = page.getViewport({ scale: fitScale * Number(zoom.value) })
+		const canvas = pdfCanvas.value
+		const context = canvas.getContext('2d')
+		const outputScale = Math.min(window.devicePixelRatio || 1, 2)
+
+		readerPage.value.style.width = `${Math.ceil(viewport.width)}px`
+		readerPage.value.style.height = `${Math.ceil(viewport.height)}px`
+		canvas.width = Math.ceil(viewport.width * outputScale)
+		canvas.height = Math.ceil(viewport.height * outputScale)
+		canvas.style.width = `${Math.ceil(viewport.width)}px`
+		canvas.style.height = `${Math.ceil(viewport.height)}px`
+		context.setTransform(outputScale, 0, 0, outputScale, 0, 0)
+
+		const renderTask = page.render({ canvasContext: context, viewport })
+		canvasRenderTask = renderTask
+		await renderTask.promise
+		if (canvasRenderTask === renderTask) canvasRenderTask = null
+		if (sequence !== renderSequence) return
+
+		if (textLayerBuilder) textLayerBuilder.cancel()
+		textLayerHost.value.replaceChildren()
+		const currentTextLayerBuilder = new TextLayerBuilder({ pdfPage: page, enablePermissions: false })
+		currentTextLayerBuilder.div.style.width = `${Math.ceil(viewport.width)}px`
+		currentTextLayerBuilder.div.style.height = `${Math.ceil(viewport.height)}px`
+		textLayerBuilder = currentTextLayerBuilder
+		textLayerHost.value.appendChild(currentTextLayerBuilder.div)
+		await currentTextLayerBuilder.render(viewport)
+		if (sequence !== renderSequence) currentTextLayerBuilder.cancel()
+	} catch (error) {
+		if (error?.name !== 'RenderingCancelledException') {
+			console.error('Gagal menampilkan halaman buku:', error)
+			pdfError.value = 'Halaman buku tidak dapat ditampilkan.'
+		}
+	}
+}
+
+const loadReaderContent = (id) => {
+	book_id.value = id || null
+	currentPage.value = 1
+	pdfError.value = ''
+	if (!id) {
+		isLoading.value = false
+		metadataLoading.value = false
+		pdfError.value = 'Buku tidak ditemukan. Silakan kembali ke koleksi dan buka buku lagi.'
+		return
+	}
+	if (canvasRenderTask) {
+		canvasRenderTask.cancel()
+		canvasRenderTask = null
+	}
+	renderSequence += 1
+	if (textLayerBuilder) {
+		textLayerBuilder.cancel()
+		textLayerBuilder = null
+	}
+	loadBookMetadata(id)
+	loadDecryptedPdf(id)
+}
+
+watch(
+	() => route.query.pdfToken,
+	(newId) => loadReaderContent(newId),
+	{ immediate: true },
+)
+
+const prevPage = () => {
+	if (currentPage.value > 1) {
+		currentPage.value -= 1
+		renderPage()
+	}
+}
+
+const nextPage = () => {
+	if (currentPage.value < totalPages.value) {
+		currentPage.value += 1
+		renderPage()
+	}
+}
+
+const handleTouchStart = (event) => {
+	touchStartX = event.changedTouches[0].clientX
+	touchEndX = touchStartX
+}
+
+const handleTouchMove = (event) => {
+	touchEndX = event.changedTouches[0].clientX
+}
+
+const handleTouchEnd = () => {
+	const distance = touchEndX - touchStartX
+	if (Math.abs(distance) < 60 || Number(zoom.value) > 1) return
+	if (distance < 0) nextPage()
+	else prevPage()
+}
+
+const setCopyFeedback = (message) => {
+	copyFeedback.value = message
+	clearTimeout(copyFeedbackTimeout)
+	copyFeedbackTimeout = window.setTimeout(() => {
+		copyFeedback.value = ''
+	}, 3500)
+}
+
+const handleTextSelection = () => {
+	const selection = window.getSelection()
+	if (!selection || !selection.toString().trim() || !textLayerHost.value) return
+	if (!textLayerHost.value.contains(selection.anchorNode) || !textLayerHost.value.contains(selection.focusNode)) return
+	setCopyFeedback('Salinan dibatasi hingga 50 kata dan akan disertai sumber buku.')
+}
+
+const handleCopy = (event) => {
+	const selection = window.getSelection()
+	if (!selection || !selection.toString().trim() || !textLayerHost.value) return
+	if (!textLayerHost.value.contains(selection.anchorNode) || !textLayerHost.value.contains(selection.focusNode)) return
+	event.preventDefault()
+
+	if (metadataLoading.value) {
+		setCopyFeedback('Informasi buku sedang dimuat. Silakan salin kembali sebentar lagi.')
+		return
+	}
+	if (!event.clipboardData) {
+		setCopyFeedback('Browser tidak mengizinkan penyalinan teks ini.')
+		return
+	}
+
+	const words = selection.toString().trim().split(/\s+/)
+	const excerpt = words.slice(0, 50).join(' ')
+	const metadata = bookMetadata.value || {}
+	const details = [
+		metadata.title ? `Judul: ${metadata.title}` : '',
+		metadata.writer ? `Penulis: ${metadata.writer}` : '',
+		metadata.isbn ? `ISBN: ${metadata.isbn}` : '',
+		metadata.year ? `Tahun: ${metadata.year}` : '',
+		`Sumber: ${window.location.origin}`,
+	].filter(Boolean)
+
+	event.clipboardData.setData('text/plain', `${excerpt}\n\n${details.join('\n')}`)
+	setCopyFeedback(words.length > 50
+		? 'Tersalin: maksimal 50 kata, beserta informasi sumber.'
+		: 'Tersalin beserta informasi sumber.')
+}
+
+const preventSaveAndPrint = (event) => {
+	if (event.ctrlKey && ['s', 'p'].includes(event.key.toLowerCase())) {
+		event.preventDefault()
+		event.stopPropagation()
+		return
+	}
+
+	if (!['ArrowLeft', 'ArrowRight'].includes(event.key)) return
+	const target = event.target
+	if (target instanceof HTMLElement && (target.matches('button, select, input, textarea') || target.closest('.textLayer'))) return
+	if (window.getSelection()?.toString()) return
+
+	event.preventDefault()
+	if (event.key === 'ArrowRight') nextPage()
+	else prevPage()
+}
+
+const showReaderControls = () => {
+	controlsVisible.value = true
+	clearTimeout(controlsTimeout)
+	controlsTimeout = window.setTimeout(() => {
+		controlsVisible.value = false
+	}, 2800)
+}
+
+const resetInactivityTimer = () => {
+	clearTimeout(inactivityTimeout)
+	inactivityTimeout = window.setTimeout(showInactivityPopup, 300000)
+}
+
+const handleReaderActivity = () => {
+	showReaderControls()
+	resetInactivityTimer()
+}
+
+const showInactivityPopup = async () => {
+	const result = await Swal.fire({
+		title: 'Masih membaca?',
+		text: 'Sesi baca akan ditutup jika tidak ada aktivitas.',
+		icon: 'warning',
+		showCancelButton: true,
+		confirmButtonText: 'Lanjut membaca',
+		cancelButtonText: 'Selesai',
+	})
+	if (result.isConfirmed) resetInactivityTimer()
+	else SelesaiBaca()
 }
 
 const SelesaiBaca = async () => {
-    await SendLastRead('Y');
-    window.location.href = '/';
+	await SendLastRead('Y')
+	window.location.href = '/'
 }
 
-const handleUnload = () => {
-    SendLastReadSync('Y');
-};
+const handleBeforeUnload = () => SendLastReadSync('Y')
 
-const handleBeforeUnload = (event) => {
-    SendLastReadSync('Y');
-}
-
-const showInactivityPopup = () => {
-    // console.log('inactive');
-    
-    Swal.fire({
-        title: 'Halo',
-        text: 'Apakah Anda Masih Membaca Buku Ini?',
-        icon: 'warning',
-        timer: 60000,
-        showCancelButton: true,
-        confirmButtonText: 'Ya',
-        cancelButtonText: 'Tidak',
-        onOpen: () => {
-            const timerInterval = setInterval(() => {
-
-            }, 100);
-
-            Swal.getCancelButton().onclick = () => {
-                clearInterval(timerInterval);
-            };
-
-            Swal.getConfirmButton().onclick = () => {
-                clearInterval(timerInterval);
-                resetInactivityTimer();
-            };
-        }
-    }).then((result) => {
-        if (result.dismiss === Swal.DismissReason.timer) {
-            SelesaiBaca();
-        } else if (result.isConfirmed) {
-            resetInactivityTimer();
-        } else {
-            SelesaiBaca();
-        }
-    });
-}
-
-// Function to reset the inactivity timer
-const resetInactivityTimer = () => {
-    clearTimeout(timeout);
-    timeout = setTimeout(showInactivityPopup, 300000);
-}
-
-// Setup event listeners to reset the timer on activity
-const resetTimerOnActivity = () => {
-    // console.log('active');
-    
-    resetInactivityTimer();
+const handleResize = () => {
+	clearTimeout(resizeTimeout)
+	resizeTimeout = window.setTimeout(renderPage, 120)
 }
 
 onMounted(() => {
-    document.addEventListener('selectionchange', handleTextSelection)
-    document.addEventListener('click', hideTooltip)
-
-    // Tambahkan event listener untuk swipe gesture
-    pdfCanvas.value.addEventListener('touchstart', handleTouchStart)
-    pdfCanvas.value.addEventListener('touchmove', handleTouchMove)
-    pdfCanvas.value.addEventListener('touchend', handleTouchEnd)
-    document.addEventListener('keydown', preventSave)
-    document.addEventListener('keydown', preventPrint)
-    document.addEventListener('keydown', preventCopy)
-    document.addEventListener('keydown', handleArrowKey)
-    document.addEventListener('contextmenu', disableRightClick)
-    
-    getCurrentDateTime()
-    setInterval(() => SendLastRead('N'), 300000)
-    window.addEventListener('beforeunload', handleBeforeUnload)
-    window.addEventListener('unload', handleUnload)
-
-    document.addEventListener('mousemove', resetTimerOnActivity);
-    document.addEventListener('keydown', resetTimerOnActivity);
-    document.addEventListener('click', resetTimerOnActivity);
-    document.addEventListener('scroll', resetTimerOnActivity);
+	getCurrentDateTime()
+	resetInactivityTimer()
+	showReaderControls()
+	readInterval = window.setInterval(() => SendLastRead('N'), 300000)
+	document.addEventListener('selectionchange', handleTextSelection)
+	document.addEventListener('copy', handleCopy)
+	window.addEventListener('keydown', preventSaveAndPrint)
+	window.addEventListener('resize', handleResize)
+	window.addEventListener('beforeunload', handleBeforeUnload)
 })
 
 onUnmounted(() => {
-    document.removeEventListener('selectionchange', handleTextSelection)
-    document.removeEventListener('click', hideTooltip)
-
-    // Hapus event listener untuk swipe gesture
-    pdfCanvas.value.removeEventListener('touchstart', handleTouchStart)
-    pdfCanvas.value.removeEventListener('touchmove', handleTouchMove)
-    pdfCanvas.value.removeEventListener('touchend', handleTouchEnd)
-    document.removeEventListener('keydown', preventSave)
-    document.removeEventListener('keydown', preventPrint)
-    document.removeEventListener('keydown', preventCopy)
-    document.removeEventListener('keydown', handleArrowKey)
-    document.removeEventListener('contextmenu', disableRightClick)
-
-    window.removeEventListener('beforeunload', handleBeforeUnload)
-    window.removeEventListener('unload', handleUnload)
-
-    clearTimeout(timeout);
-    document.removeEventListener('mousemove', resetTimerOnActivity);
-    document.removeEventListener('keydown', resetTimerOnActivity);
-    document.removeEventListener('click', resetTimerOnActivity);
-    document.removeEventListener('scroll', resetTimerOnActivity);
+	document.removeEventListener('selectionchange', handleTextSelection)
+	document.removeEventListener('copy', handleCopy)
+	window.removeEventListener('keydown', preventSaveAndPrint)
+	window.removeEventListener('resize', handleResize)
+	window.removeEventListener('beforeunload', handleBeforeUnload)
+	clearTimeout(inactivityTimeout)
+	clearTimeout(controlsTimeout)
+	clearTimeout(copyFeedbackTimeout)
+	clearTimeout(resizeTimeout)
+	clearInterval(readInterval)
+	if (canvasRenderTask) canvasRenderTask.cancel()
+	if (textLayerBuilder) textLayerBuilder.cancel()
+	if (pdfDocument) pdfDocument.destroy()
+	if (pdfUrl.value) URL.revokeObjectURL(pdfUrl.value)
 })
 </script>
 
 <style scoped>
-
 .reader-experience {
-  min-height: calc(100vh - 80px);
-  color: var(--pustara-text);
-  background: var(--pustara-background);
+	display: flex;
+	width: 100%;
+	height: 100vh;
+	height: 100dvh;
+	min-height: 100vh;
+	flex-direction: column;
+	overflow: hidden;
+	color: #20332e;
+	background: #f0f3f0;
 }
 
 .reader-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1rem;
-  padding: .8rem clamp(1rem, 4vw, 3rem);
-  color: #fff;
-  background: #145783;
+	z-index: 2;
+	display: flex;
+	min-height: 68px;
+	flex: 0 0 auto;
+	align-items: center;
+	justify-content: space-between;
+	gap: 1rem;
+	padding: .65rem clamp(1rem, 4vw, 3rem);
+	color: #fff;
+	background: #145783;
+	box-shadow: 0 2px 8px rgba(15, 50, 70, .12);
+}
+
+.reader-heading {
+	min-width: 0;
 }
 
 .reader-heading h1 {
-  margin: .15rem 0 0;
-  font-size: clamp(1.1rem, 2vw, 1.45rem);
+	display: -webkit-box;
+	overflow: hidden;
+	margin: .15rem 0 0;
+	font-size: clamp(1.05rem, 2vw, 1.4rem);
+	font-weight: 700;
+	line-height: 1.2;
+	text-overflow: ellipsis;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 1;
 }
 
 .reader-eyebrow {
-  color: #b6e8e1;
-  font-size: .68rem;
-  font-weight: 800;
-  letter-spacing: .12em;
+	color: #b6e8e1;
+	font-size: .65rem;
+	font-weight: 800;
+	letter-spacing: .12em;
+}
+
+.reader-author {
+	overflow: hidden;
+	margin: .2rem 0 0;
+	color: #d7e8ef;
+	font-size: .82rem;
+	text-overflow: ellipsis;
+	white-space: nowrap;
 }
 
 .reader-finish {
-  padding: .55rem 1rem;
-  color: #fff;
-  background: #145783;
-  border-color: #145783;
-  border-radius: 7px;
-  font-weight: 700;
+	flex: 0 0 auto;
+	padding: .55rem 1rem;
+	color: #fff;
+	background: #145783;
+	border-color: rgba(255, 255, 255, .7);
+	border-radius: 7px;
+	font-weight: 700;
 }
 
-.reader-finish:hover {
-  background: #104765;
-  border-color: #104765;
+.reader-finish:hover,
+.reader-finish:focus-visible {
+	color: #145783;
+	background: #fff;
+	border-color: #fff;
 }
 
-#pdf-container {
-  position: relative;
-  overflow: hidden;
-  width: 100%;
-  min-height: calc(100vh - 150px);
-  padding: 1rem;
-  background: var(--pustara-background);
+.reader-document {
+	position: relative;
+	display: flex;
+	min-height: 0;
+	flex: 1 1 auto;
+	overflow: hidden;
+	margin: 0;
+	padding: 0;
+	background: #e9eeea;
 }
 
 .reader-stage {
-  display: grid;
-  min-height: calc(100vh - 190px);
-  place-items: center;
-  overflow: auto;
+	display: flex;
+	width: 100%;
+	height: 100%;
+	min-height: 0;
+	box-sizing: border-box;
+	align-items: center;
+	justify-content: center;
+	overflow: auto;
+	padding: 1rem 1rem 4.5rem;
+	overscroll-behavior: contain;
+	scrollbar-color: #aab9b1 transparent;
+	scrollbar-width: thin;
 }
 
-.reader-stage canvas {
-  max-width: 100%;
-  height: auto;
-  border: 1px solid var(--pustara-border);
-  box-shadow: 0 5px 20px rgba(20, 87, 131, .1);
+.reader-page {
+	position: relative;
+	flex: 0 0 auto;
+	margin: auto;
+	background: #fff;
+	border: 1px solid #d5ddd7;
+	box-shadow: 0 8px 28px rgba(30, 55, 43, .14);
+}
+
+.reader-page canvas {
+	display: block;
+	max-width: none;
+}
+
+.reader-text-layer {
+	position: absolute;
+	z-index: 1;
+	inset: 0;
+	user-select: text;
+}
+
+.reader-text-layer :deep(.textLayer) {
+	position: absolute;
+	inset: 0;
+	overflow: hidden;
+	line-height: 1;
+	text-align: initial;
+	text-size-adjust: none;
+	transform-origin: 0 0;
+	user-select: text;
+}
+
+.reader-text-layer :deep(.textLayer span),
+.reader-text-layer :deep(.textLayer br) {
+	position: absolute;
+	color: transparent;
+	cursor: text;
+	transform-origin: 0 0;
+	white-space: pre;
+}
+
+.reader-text-layer :deep(.textLayer span::selection) {
+	color: transparent;
+	background: rgba(35, 107, 88, .3);
+}
+
+.reader-error {
+	max-width: 36rem;
+	margin: auto;
+	padding: 1.25rem 1.5rem;
+	color: #7a2525;
+	background: #fff;
+	border: 1px solid #e8caca;
+	border-radius: .75rem;
+	text-align: center;
+}
+
+.reader-copy-feedback {
+	position: absolute;
+	z-index: 4;
+	bottom: 4.5rem;
+	left: 50%;
+	max-width: calc(100% - 2rem);
+	margin: 0;
+	padding: .55rem .9rem;
+	color: #fff;
+	background: rgba(25, 50, 42, .94);
+	border-radius: 999px;
+	font-size: .82rem;
+	text-align: center;
+	transform: translateX(-50%);
+}
+
+.reader-controls {
+	position: absolute;
+	z-index: 3;
+	bottom: .8rem;
+	left: 50%;
+	display: flex;
+	max-width: calc(100% - 1rem);
+	align-items: center;
+	gap: .35rem;
+	padding: .4rem;
+	background: rgba(255, 255, 255, .97);
+	border: 1px solid #d5ddd7;
+	border-radius: 999px;
+	box-shadow: 0 5px 20px rgba(20, 50, 40, .16);
+	opacity: 0;
+	pointer-events: none;
+	transform: translate(-50%, .5rem);
+	transition: opacity .2s ease, transform .2s ease, visibility .2s ease;
+	visibility: hidden;
+}
+
+.reader-controls.is-visible,
+.reader-controls:focus-within {
+	opacity: 1;
+	pointer-events: auto;
+	transform: translate(-50%, 0);
+	visibility: visible;
+}
+
+.reader-control-button {
+	display: grid;
+	width: 2.2rem;
+	height: 2.2rem;
+	flex: 0 0 auto;
+	place-items: center;
+	color: #145783;
+	background: #f4f8fa;
+	border: 1px solid #dce5e9;
+	border-radius: 50%;
+}
+
+.reader-control-button:hover:not(:disabled) {
+	color: #fff;
+	background: #145783;
+}
+
+.reader-control-button:disabled {
+	cursor: not-allowed;
+	opacity: .45;
+}
+
+.reader-page-count {
+	min-width: 3.2rem;
+	color: #34495a;
+	font-size: .82rem;
+	font-variant-numeric: tabular-nums;
+	text-align: center;
+}
+
+.reader-zoom-label {
+	margin-left: .2rem;
+	color: #55665f;
+	font-size: .75rem;
+}
+
+.reader-controls select {
+	max-width: 5.5rem;
+	height: 2.2rem;
+	padding: 0 .45rem;
+	color: #34495a;
+	background: #fff;
+	border: 1px solid #dce5e9;
+	border-radius: 999px;
+	font-size: .8rem;
 }
 
 .reader-note {
-  padding: .5rem 1rem 1rem;
-  color: var(--pustara-muted);
-  text-align: center;
+	flex: 0 0 auto;
+	padding: .25rem .75rem;
+	color: #68756e;
+	background: #f0f3f0;
+	font-size: .7rem;
+	text-align: center;
 }
 
 .reader-note p {
-  margin: 0;
+	margin: 0;
 }
 
-.pagination-float {
-    position: fixed;
-    z-index: 10;
-    bottom: 16px;
-    left: 50%;
-    transform: translateX(-50%);
-    max-width: calc(100vw - 20px);
-    padding: .3rem;
-    background: rgba(255, 255, 255, .96);
-    border: 1px solid var(--pustara-border);
-    border-radius: 10px;
-    box-shadow: 0 6px 24px rgba(20, 87, 131, .14);
-    opacity: .94;
-    transition: opacity .2s ease;
-}
-.pagination-float:hover {
-    opacity: 1;
-}
+@media (max-width: 575px) {
+	.reader-header {
+		min-height: 60px;
+		gap: .6rem;
+		padding-inline: .85rem;
+	}
 
-.pagination-float .pagination {
-    flex-wrap: nowrap;
-    margin: 0;
-}
+	.reader-heading h1 {
+		font-size: 1rem;
+	}
 
-.pagination-float .page-link {
-    min-width: 40px;
-    color: #34495A !important;
-    background: #fff !important;
-    border-color: var(--pustara-border) !important;
-    border-radius: 6px;
-    text-align: center;
-}
+	.reader-author {
+		max-width: 52vw;
+		font-size: .74rem;
+	}
 
-.pagination-float .page-link:not(.disabled):hover {
-    color: #145783 !important;
-    background: #EAF4FA !important;
-}
+	.reader-finish {
+		padding: .45rem .7rem;
+		font-size: .82rem;
+	}
 
-.pagination-float select.page-link {
-    min-width: 68px;
-    padding-right: 1rem;
-}
-.tooltip {
-    position: absolute;
-    color: #fff;
-    background-color: #145783;
-    border: 1px solid #104765;
-    border-radius: 6px;
-    padding: 8px 12px;
-    box-shadow: 0 4px 12px rgba(0, 0, 0, .12);
-    cursor: pointer;
-}
-.zoom-selector {
-    position: absolute;
-    z-index: 10;
-    top: 10px;
-    left: 50%;
-    transform: translateX(-50%);
-    opacity: 0.3; /* Makes the zoom selector transparent */
-    transition: opacity 0.3s ease;
-}
-.zoom-selector:hover {
-    opacity: 0.7; /* Fully visible on hover */
+	.reader-stage {
+		padding: .6rem .5rem 4.1rem;
+	}
+
+	.reader-controls {
+		bottom: .55rem;
+		gap: .2rem;
+		padding: .3rem;
+	}
+
+	.reader-control-button {
+		width: 2rem;
+		height: 2rem;
+	}
+
+	.reader-zoom-label {
+		display: none;
+	}
+
+	.reader-controls select {
+		height: 2rem;
+	}
+
+	.reader-copy-feedback {
+		bottom: 4rem;
+		border-radius: .65rem;
+		font-size: .75rem;
+	}
 }
 
-.no-print {
-    display: none !important;
-}
-
-.logo-overlay {
-    position: relative;
-    display: flex;
-    justify-content: center;
-    align-items: center;
-    height: 100%; /* Full height of the overlay */
-}
-
-.spinner-logo {
-    width: 80px; /* Adjust logo size */
-    height: auto; /* Maintain aspect ratio */
-    position: absolute; /* Position it in the center */
-    z-index: 10; /* Ensure logo is above the spinner */
-}
-
-@media print {
-    .section {
-        display: none !important; /* Hide all elements */
-    }
-
-    /* Optionally, show specific elements */
-    .no-print {
-        display: block !important;
-    }
-}
-
-@media (max-width: 1200px) {
-    .pagination-float {
-        position: fixed;
-		z-index: 10;
-		bottom: 12px;
-        left: 50%;
-        opacity: .96;
-    }
-}
-
-@media (max-width: 420px) {
-    .pagination-float {
-        width: calc(100vw - 16px);
-        overflow-x: auto;
-    }
-
-    .pagination-float .page-link {
-        min-width: 34px;
-        padding: .35rem .45rem;
-        font-size: .85rem;
-    }
-
-    #pdf-container {
-        padding: .5rem;
-    }
-
-    .reader-header {
-        align-items: flex-start;
-    }
+@media (prefers-reduced-motion: reduce) {
+	.reader-controls {
+		transition: none;
+	}
 }
 </style>
